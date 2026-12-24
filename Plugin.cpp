@@ -1,10 +1,75 @@
 #include "Plugin.h"
 #include "FpsMeter.h"
+#include "Counters.h"
+#include <mutex>
 
 using namespace adanos;
 namespace {
 std::atomic<uint64_t> frames{};
-unsigned boost=10;
+unsigned metrics{};
+std::wstring caption;
+
+class Sampler {
+    std::mutex mutex;
+    unsigned requested=0;
+    bool stop=false;
+    monitor::Sample latest;
+    HANDLE worker{},wake{};
+
+    void run() {
+        std::optional<monitor::Counters> counters;
+        for (;;) {
+            unsigned mask;
+            {
+                std::lock_guard lock(mutex);
+                if (stop) return;
+                mask=requested;
+            }
+            if (!mask) counters.reset();
+            else {
+                if (!counters || counters->mask!=mask) counters.emplace(mask);
+                auto result=counters->collect();
+                std::lock_guard lock(mutex);
+                if (mask==requested) latest=result;
+            }
+            WaitForSingleObject(wake,mask ? 1000 : INFINITE);
+        }
+    }
+public:
+    monitor::Sample read(unsigned mask) {
+        std::lock_guard lock(mutex);
+        if (mask==requested) return latest;
+        requested=mask;
+        latest={};
+        if (worker) SetEvent(wake);
+        else if (mask) {
+            if (!wake) wake=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+            if (wake) worker=CreateThread(nullptr,0,[](void* context)->DWORD {
+                static_cast<Sampler*>(context)->run();
+                return 0;
+            },this,0,nullptr);
+        }
+        return latest;
+    }
+    void close() {
+        if (worker) {
+            {
+                std::lock_guard lock(mutex);
+                stop=true;
+                SetEvent(wake);
+            }
+            WaitForSingleObject(worker,INFINITE);
+            CloseHandle(worker);
+            worker=nullptr;
+        }
+        if (wake) CloseHandle(wake);
+        wake=nullptr;
+        stop=false;
+        requested=0;
+        latest={};
+    }
+};
+Sampler sampler;
 HWND hud{};
 FpsMeter meter{};
 bool ready=false;
@@ -19,19 +84,16 @@ LRESULT CALLBACK paint(HWND window,UINT message,WPARAM wp,LPARAM lp) {
     SetBkMode(dc,TRANSPARENT);
     SetTextColor(dc,RGB(255,230,167));
     auto old=SelectObject(dc,GetStockObject(DEFAULT_GUI_FONT));
-    wchar_t text[32];
-    swprintf_s(text,L"%u FPS  %s",unsigned(GetWindowLongPtrW(window,GWLP_USERDATA)),
-               boost>10 ? rateText(boost).c_str() : L"");
-    DrawTextW(dc,text,-1,&rect,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+    DrawTextW(dc,caption.c_str(),-1,&rect,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
     SelectObject(dc,old);
     EndPaint(window,&ps);
     return 0;
 }
 
-
 void update(HINSTANCE owner,bool visible,unsigned speed) {
     constexpr wchar_t name[]=L"AdanosFPS";
     if (!owner) {
+        sampler.close();
         if (hud) {
             auto instance=reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(hud,GWLP_HINSTANCE));
             DestroyWindow(hud);
@@ -41,7 +103,7 @@ void update(HINSTANCE owner,bool visible,unsigned speed) {
         ready=false;
         return;
     }
-    boost=speed;
+    auto sample=sampler.read(metrics);
     auto now=FpsMeter::Clock::now();
     if (!hud) {
         WNDCLASSW cls{};
@@ -62,22 +124,48 @@ void update(HINSTANCE owner,bool visible,unsigned speed) {
     DWORD pid{};
     GetWindowThreadProcessId(game,&pid);
     POINT p{16,12};
-    if (!visible || pid!=GetCurrentProcessId() || IsIconic(game) || !ClientToScreen(game,&p)) {
+    if ((!visible && !metrics) || pid!=GetCurrentProcessId() || IsIconic(game) || !ClientToScreen(game,&p)) {
         if (IsWindowVisible(hud)) ShowWindow(hud,SW_HIDE);
         meter={now,frames.load()};
         ready=false;
         return;
     }
-    if (auto fps=meter.sample(now,frames.load())) {
+    static unsigned fps=0;
+    if (auto result=meter.sample(now,frames.load())) {
         ready=true;
-        SetWindowLongPtrW(hud,GWLP_USERDATA,*fps);
+        fps=*result;
+    }
+    if (!ready && !metrics) return;
+    std::wstring next;
+    if (visible && ready) {
+        next=std::to_wstring(fps)+L" FPS";
+        if (speed>10) next+=L"  "+rateText(speed);
+    }
+    if (metrics) {
+        if (!next.empty()) next+=L"    ";
+        next+=monitor::format(sample,metrics);
+    }
+    static int width=104;
+    if (caption!=next) {
+        caption=std::move(next);
+        HDC dc=GetDC(hud);
+        auto old=SelectObject(dc,GetStockObject(DEFAULT_GUI_FONT));
+        SIZE size{};
+        GetTextExtentPoint32W(dc,caption.c_str(),int(caption.size()),&size);
+        SelectObject(dc,old);
+        ReleaseDC(hud,dc);
+        width=std::max(104,int(size.cx)+18);
         InvalidateRect(hud,nullptr,FALSE);
     }
     RECT rect{};
     GetWindowRect(hud,&rect);
-    if (ready && (!IsWindowVisible(hud) || rect.left!=p.x || rect.top!=p.y))
-        SetWindowPos(hud,HWND_TOPMOST,p.x,p.y,0,0,SWP_SHOWWINDOW|SWP_NOACTIVATE|SWP_NOSIZE);
+    if (!IsWindowVisible(hud) || rect.left!=p.x || rect.top!=p.y || rect.right-rect.left!=width)
+        SetWindowPos(hud,HWND_TOPMOST,p.x,p.y,width,23,SWP_SHOWWINDOW|SWP_NOACTIVATE);
 }
+}
+
+extern "C" __declspec(dllexport) unsigned* GetAdanosMetricsV1() {
+    return &metrics;
 }
 
 extern "C" __declspec(dllexport) const PluginV1* GetAdanosPluginV1() {
