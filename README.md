@@ -50,3 +50,9 @@ Open **F6 → FPS** to toggle the frame counter, RAM, dedicated GPU memory, CPU 
 The frame counter measures presentation events over roughly half a second. Frame generation may affect the result. Resource readings cover the whole system and refresh about once a second. A dash means the sample is pending or unavailable. On multi-GPU systems the busiest GPU may differ from the one running the game. Game-only capture may omit the counter when the Windows overlay fallback is active.
 
 To disable the plugin, close the game and append `.off` to the DLL name. For a source build, place the Adanos-Core repository beside this project and run `.\build.ps1` with Visual Studio 2022 x64 C++ tools and the Windows SDK installed.
+
+## Licencja / License
+
+Własny kod projektu udostępniamy na [Mozilla Public License 2.0](https://github.com/Bezimienny111/Adanos-FPS/blob/main/LICENSE). [Kod źródłowy](https://github.com/Bezimienny111/Adanos-FPS) jest dostępny na GitHubie. Wybierz tag zgodny z numerem wydania.
+
+Original project code is licensed under the [Mozilla Public License 2.0](https://github.com/Bezimienny111/Adanos-FPS/blob/main/LICENSE). Get the [source code](https://github.com/Bezimienny111/Adanos-FPS) from the tag matching your release.
