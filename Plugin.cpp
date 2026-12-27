@@ -73,6 +73,7 @@ Sampler sampler;
 HWND hud{};
 FpsMeter meter{};
 bool ready=false;
+bool integrated=false;
 
 LRESULT CALLBACK paint(HWND window,UINT message,WPARAM wp,LPARAM lp) {
     if (message!=WM_PAINT) return DefWindowProcW(window,message,wp,lp);
@@ -105,7 +106,7 @@ void update(HINSTANCE owner,bool visible,unsigned speed) {
     }
     auto sample=sampler.read(metrics);
     auto now=FpsMeter::Clock::now();
-    if (!hud) {
+    if (!hud && !integrated) {
         WNDCLASSW cls{};
         cls.hInstance=owner;
         cls.lpfnWndProc=paint;
@@ -125,7 +126,8 @@ void update(HINSTANCE owner,bool visible,unsigned speed) {
     GetWindowThreadProcessId(game,&pid);
     POINT p{16,12};
     if ((!visible && !metrics) || pid!=GetCurrentProcessId() || IsIconic(game) || !ClientToScreen(game,&p)) {
-        if (IsWindowVisible(hud)) ShowWindow(hud,SW_HIDE);
+        if (hud && IsWindowVisible(hud)) ShowWindow(hud,SW_HIDE);
+        if (integrated) caption.clear();
         meter={now,frames.load()};
         ready=false;
         return;
@@ -145,6 +147,10 @@ void update(HINSTANCE owner,bool visible,unsigned speed) {
         if (!next.empty()) next+=L"    ";
         next+=monitor::format(sample,metrics);
     }
+    if (integrated) {
+        caption=std::move(next);
+        return;
+    }
     static int width=104;
     if (caption!=next) {
         caption=std::move(next);
@@ -162,6 +168,17 @@ void update(HINSTANCE owner,bool visible,unsigned speed) {
     if (!IsWindowVisible(hud) || rect.left!=p.x || rect.top!=p.y || rect.right-rect.left!=width)
         SetWindowPos(hud,HWND_TOPMOST,p.x,p.y,width,23,SWP_SHOWWINDOW|SWP_NOACTIVATE);
 }
+}
+
+extern "C" __declspec(dllexport) const wchar_t* GetAdanosFpsTextV1(bool inFrame) {
+    if (integrated!=inFrame) {
+        integrated=inFrame;
+        if (hud) ShowWindow(hud,SW_HIDE);
+        caption.clear();
+        meter={FpsMeter::Clock::now(),frames.load()};
+        ready=false;
+    }
+    return caption.c_str();
 }
 
 extern "C" __declspec(dllexport) unsigned* GetAdanosMetricsV1() {
